@@ -71,14 +71,22 @@ jobs:
           RELEASE: ${{ steps.version.outputs.release }}
         run: |
           curl -fsSL "https://downloads.openwrt.org/releases/${RELEASE}/targets/ramips/mt7621/config.buildinfo" \
-            | grep -vE '^(# )?CONFIG_(TARGET_DEVICE|TARGET_ALL_PROFILES|TARGET_MULTI_PROFILE|SDK|IB|MAKE_TOOLCHAIN|JSON_CYCLONEDX_SBOM|BUILDBOT|ALL_NONSHARED)\b' \
+            | grep -vE '^(# )?CONFIG_(TARGET_DEVICE|TARGET_ALL_PROFILES|TARGET_MULTI_PROFILE|SDK|IB|MAKE_TOOLCHAIN|JSON_CYCLONEDX_SBOM|ALL_NONSHARED)\b' \
             > .config
+          # BUILDBOT stays on: it adds the official kmods feed to distfeeds.list.
+          # Explicitly disable the extra outputs its defaults would enable.
           cat >> .config <<'EOF'
           CONFIG_TARGET_ramips_mt7621_DEVICE_glinet_gl-mg1300=y
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           # CONFIG_ALL_NONSHARED is not set
+          # CONFIG_SDK is not set
+          # CONFIG_SDK_LLVM_BPF is not set
+          # CONFIG_IB is not set
+          # CONFIG_MAKE_TOOLCHAIN is not set
+          # CONFIG_JSON_CYCLONEDX_SBOM is not set
           EOF
           grep -q '^CONFIG_ALL_KMODS=y' .config
+          grep -q '^CONFIG_BUILDBOT=y' .config
           make defconfig
 
       - name: Download sources
@@ -107,6 +115,12 @@ jobs:
           if ! echo "$upstream" | grep -qxF "$local_id"; then
             echo "::error::Kernel vermagic does not match upstream ${RELEASE}; official kmods will not install."
             grep '=[ym]' build_dir/target-*/linux-ramips_mt7621/linux-*/.config.set | LC_ALL=C sort
+            exit 1
+          fi
+          feeds=$(echo build_dir/target-*/root-ramips/etc/apk/repositories.d/distfeeds.list)
+          cat "$feeds"
+          if ! grep -qF "/kmods/${local_id}/packages.adb" "$feeds"; then
+            echo "::error::Image distfeeds.list has no kmods feed for ${local_id}."
             exit 1
           fi
 
