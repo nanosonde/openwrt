@@ -38,6 +38,7 @@ jobs:
           git fetch --force https://github.com/openwrt/openwrt.git 'refs/tags/v25.12*:refs/tags/v25.12*'
           version=$(git describe --tags --abbrev=0 --match 'v25.12*' HEAD)
           echo "tag=${version}-$(git rev-parse --short=10 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "release=${version#v}" >> "$GITHUB_OUTPUT"
 
       - name: Restore download cache
         uses: actions/cache@v4
@@ -61,15 +62,21 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      # Start from the official release config so the kernel config (and thus the
+      # vermagic hash) matches upstream, making the official kmods feed installable.
       - name: Configure
+        env:
+          RELEASE: ${{ steps.version.outputs.release }}
         run: |
-          cat > .config <<'EOF'
-          CONFIG_TARGET_ramips=y
-          CONFIG_TARGET_ramips_mt7621=y
+          curl -fsSL "https://downloads.openwrt.org/releases/${RELEASE}/targets/ramips/mt7621/config.buildinfo" \
+            | grep -vE '^(# )?CONFIG_(TARGET_DEVICE|TARGET_ALL_PROFILES|TARGET_MULTI_PROFILE|SDK|IB|MAKE_TOOLCHAIN|JSON_CYCLONEDX_SBOM|BUILDBOT|ALL_NONSHARED)\b' \
+            > .config
+          cat >> .config <<'EOF'
           CONFIG_TARGET_ramips_mt7621_DEVICE_glinet_gl-mg1300=y
-          CONFIG_PACKAGE_luci=y
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          # CONFIG_ALL_NONSHARED is not set
           EOF
+          grep -q '^CONFIG_ALL_KMODS=y' .config
           make defconfig
 
       - name: Download sources
@@ -83,6 +90,26 @@ jobs:
 
       - name: Build
         run: make -j$(nproc) || make -j1 V=s
+
+      # Official kmods only install if our kernel's version+vermagic matches upstream's.
+      - name: Verify vermagic matches upstream kmods feed
+        env:
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          line=$(grep '^kernel - ' bin/targets/ramips/mt7621/*glinet_gl-mg1300.manifest)
+          local_id=$(echo "$line" | sed -E 's/^kernel - ([^~]+)~([0-9a-f]+)-r([0-9]+)$/\1-\3-\2/')
+          upstream=$(curl -fsSL "https://downloads.openwrt.org/releases/${RELEASE}/targets/ramips/mt7621/kmods/" \
+            | grep -oE 'href="[0-9][^"/]*-[0-9a-f]{32}/"' | sed -E 's/^href="(.*)\/"$/\1/')
+          echo "local:    ${local_id}"
+          echo "upstream: ${upstream}"
+          if ! echo "$upstream" | grep -qxF "$local_id"; then
+            echo "::error::Kernel vermagic does not match upstream ${RELEASE}; official kmods will not install."
+            grep '=[ym]' build_dir/target-*/linux-ramips_mt7621/linux-*/.config.set | LC_ALL=C sort
+            exit 1
+          fi
+
+      - name: Pack target packages
+        run: tar -C bin/targets/ramips/mt7621 -czf gl-mg1300-target-packages.tar.gz packages
 
       - name: Create release
         uses: softprops/action-gh-release@v3
@@ -99,4 +126,5 @@ jobs:
             bin/targets/ramips/mt7621/version.buildinfo
             bin/targets/ramips/mt7621/profiles.json
             bin/targets/ramips/mt7621/sha256sums
+            gl-mg1300-target-packages.tar.gz
           fail_on_unmatched_files: true
