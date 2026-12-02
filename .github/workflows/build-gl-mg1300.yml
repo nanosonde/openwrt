@@ -36,7 +36,9 @@ jobs:
         id: version
         run: |
           git fetch --force https://github.com/openwrt/openwrt.git 'refs/tags/v25.12*:refs/tags/v25.12*'
-          version=$(git describe --tags --abbrev=0 --match 'v25.12*' HEAD)
+          # Exclude this workflow's own release tags (v25.12.x-<10-hex-sha>).
+          version=$(git describe --tags --abbrev=0 --match 'v25.12*' \
+            --exclude 'v*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' HEAD)
           echo "tag=${version}-$(git rev-parse --short=10 HEAD)" >> "$GITHUB_OUTPUT"
           echo "release=${version#v}" >> "$GITHUB_OUTPUT"
 
